@@ -14,6 +14,7 @@ When training finishes, the best checkpoint (lowest val loss) is evaluated on th
 WHOLE val set and compared with the n-gram baselines from data/meta.json.
 The test set is not touched here; it is used once, at the very end of step 5.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -27,13 +28,22 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from minigpt.model import GPT  # noqa: E402
-from minigpt.train import TrainConfig, evaluate, load_checkpoint, load_tokens, pick_device, train  # noqa: E402
+from minigpt.train import (  # noqa: E402
+    TrainConfig,
+    evaluate,
+    load_checkpoint,
+    load_tokens,
+    pick_device,
+    train,
+)
 
 QUICK = dict(max_steps=200, warmup_steps=20, eval_interval=50, eval_batches=10, log_interval=10)
 
 
 def parse_args() -> TrainConfig:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--quick", action="store_true", help="short smoke-test run: " + str(QUICK))
     for f in fields(TrainConfig):
         flag = "--" + f.name.replace("_", "-")
@@ -61,21 +71,33 @@ def final_report(cfg: TrainConfig) -> None:
     model = GPT(cfg.model_config()).to(device)
     state = load_checkpoint(best_path, model=model)
     val = load_tokens(Path(cfg.data_dir) / "val.bin")
-    print(f"\nEvaluating best.pt (step {state['step']}) on the whole val set ({len(val):,} tokens) ...")
+    print(
+        f"\nEvaluating best.pt (step {state['step']}) on the whole val set ({len(val):,} tokens) ..."
+    )
     nll = evaluate(model, val, cfg.block_size, cfg.batch_size, device)
 
     rows = {"GPT (best.pt)": nll}
     meta_path = Path(cfg.data_dir) / "meta.json"
     if meta_path.exists():
         base = json.loads(meta_path.read_text())["baselines_val_nats_per_token"]
-        rows = {"uniform": base["uniform"], "unigram": base["unigram"], "bigram": base["bigram"], **rows}
+        rows = {
+            "uniform": base["uniform"],
+            "unigram": base["unigram"],
+            "bigram": base["bigram"],
+            **rows,
+        }
     print("  model            nats/token  bits/token  perplexity")
     for name, v in rows.items():
         print(f"  {name:15s}  {v:10.4f}  {v / math.log(2):10.4f}  {math.exp(v):10.2f}")
 
-    summary = {"best_step": state["step"], "val_nats_per_token": nll, "val_bits_per_token": nll / math.log(2),
-               "baselines": {k: v for k, v in rows.items() if k != "GPT (best.pt)"},
-               "train_config": state["train_config"], "num_params": model.num_params()}
+    summary = {
+        "best_step": state["step"],
+        "val_nats_per_token": nll,
+        "val_bits_per_token": nll / math.log(2),
+        "baselines": {k: v for k, v in rows.items() if k != "GPT (best.pt)"},
+        "train_config": state["train_config"],
+        "num_params": model.num_params(),
+    }
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"Wrote {out / 'summary.json'}")
 
@@ -84,16 +106,22 @@ def main() -> None:
     cfg = parse_args()
     for name in ("train.bin", "val.bin"):
         if not (Path(cfg.data_dir) / name).exists():
-            raise SystemExit(f"{Path(cfg.data_dir) / name} not found. Run: python3 scripts/prepare_data.py")
+            raise SystemExit(
+                f"{Path(cfg.data_dir) / name} not found. Run: python3 scripts/prepare_data.py"
+            )
     print(f"Device: {pick_device(cfg.device)}")
     print(f"Config: {cfg}\n")
     try:
         history = train(cfg)
     except KeyboardInterrupt:
-        print(f"\nInterrupted. The last checkpoint is {Path(cfg.out_dir) / 'last.pt'}; "
-              "continue with: python3 scripts/train.py --resume (plus the same flags)")
-        raise SystemExit(130)
-    print(f"\nFinished at step {history['final_step']}; best val loss during training {history['best_val']:.4f}")
+        print(
+            f"\nInterrupted. The last checkpoint is {Path(cfg.out_dir) / 'last.pt'}; "
+            "continue with: python3 scripts/train.py --resume (plus the same flags)"
+        )
+        raise SystemExit(130) from None
+    print(
+        f"\nFinished at step {history['final_step']}; best val loss during training {history['best_val']:.4f}"
+    )
     final_report(cfg)
 
 

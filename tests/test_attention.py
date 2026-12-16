@@ -1,8 +1,8 @@
-"""第 2 步的测试。全部通过就算完成。
+"""Tests for causal masking, scaled dot-product attention and multi-head self-attention.
 
-运行：python3 -m unittest tests.test_attention -v
+Run: python3 -m unittest tests.test_attention -v
 """
-import math
+
 import unittest
 from unittest import mock
 
@@ -17,8 +17,10 @@ T_, F_ = True, False
 
 
 def forbid_builtin_attention():
-    """在 with 块里调用 PyTorch 自带的注意力实现就会直接报错。"""
-    err = AssertionError("第 2 步要手写注意力：不要调用 PyTorch 自带的注意力实现")
+    """Patch PyTorch's built-in attention so that any call to it fails the test."""
+    err = AssertionError(
+        "attention must be implemented by hand, not with PyTorch's built-in kernels"
+    )
     patches = [
         mock.patch.object(F, "scaled_dot_product_attention", side_effect=err),
         mock.patch.object(F, "multi_head_attention_forward", side_effect=err),
@@ -80,7 +82,7 @@ class TestAttentionFunction(NoBuiltinAttention):
         self.assertTrue(torch.all(w[..., ~mask] == 0))
 
     def test_identical_keys_give_uniform_weights(self):
-        # 所有键都一样 → 每个查询对它能看的位置平均分配注意力：第 i 行是 1/(i+1)
+        # Identical keys: each query spreads attention evenly, so row i is 1 / (i + 1).
         q = torch.randn(1, 1, 4, 8)
         k = torch.zeros(1, 1, 4, 8)
         v = torch.randn(1, 1, 4, 8)
@@ -91,7 +93,7 @@ class TestAttentionFunction(NoBuiltinAttention):
     def test_matches_pytorch_causal(self):
         q, k, v = (torch.randn(2, 4, 10, 16) for _ in range(3))
         out, _ = attention(q, k, v, causal_mask(10, 10))
-        mock.patch.stopall()  # 下面要用 PyTorch 自带实现来对答案
+        mock.patch.stopall()  # use the built-in kernel as the reference below
         expected = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         torch.testing.assert_close(out, expected)
 
@@ -99,11 +101,11 @@ class TestAttentionFunction(NoBuiltinAttention):
         q, k, v = torch.randn(3, 5, 64), torch.randn(3, 9, 64), torch.randn(3, 9, 64)
         out, _ = attention(q, k, v)
         mock.patch.stopall()
-        # 这里没有遮挡；如果漏了除以 sqrt(D)，D=64 时会差很多
+        # No mask here; forgetting the 1 / sqrt(D) scale would be far off at D = 64.
         torch.testing.assert_close(out, F.scaled_dot_product_attention(q, k, v))
 
     def test_matches_pytorch_kv_cache_shape(self):
-        # 2 个新查询，4 个键（前 2 个是缓存的）
+        # Two new queries against four keys, the first two of which are cached.
         q, k, v = torch.randn(1, 2, 2, 8), torch.randn(1, 2, 4, 8), torch.randn(1, 2, 4, 8)
         mask = causal_mask(2, 4)
         out, _ = attention(q, k, v, mask)
@@ -145,8 +147,13 @@ class TestMultiHeadSelfAttention(NoBuiltinAttention):
 
     def test_parameter_count(self):
         # qkv: 32×96 + 96，proj: 32×32 + 32
-        self.assertEqual(sum(p.numel() for p in MultiHeadSelfAttention(32, 4).parameters()), 4 * 32 * 32 + 4 * 32)
-        self.assertEqual(sum(p.numel() for p in MultiHeadSelfAttention(32, 4, bias=False).parameters()), 4 * 32 * 32)
+        self.assertEqual(
+            sum(p.numel() for p in MultiHeadSelfAttention(32, 4).parameters()), 4 * 32 * 32 + 4 * 32
+        )
+        self.assertEqual(
+            sum(p.numel() for p in MultiHeadSelfAttention(32, 4, bias=False).parameters()),
+            4 * 32 * 32,
+        )
 
     def test_submodule_names(self):
         m = MultiHeadSelfAttention(16, 2, dropout=0.1)
@@ -172,7 +179,7 @@ class TestMultiHeadSelfAttention(NoBuiltinAttention):
         m = MultiHeadSelfAttention(32, 4).eval()
         x = torch.randn(2, 8, 32)
         y = x.clone()
-        y[:, 5:] = torch.randn(2, 3, 32)  # 只改第 5 个位置之后
+        y[:, 5:] = torch.randn(2, 3, 32)  # change positions 5 and later only
         out_x, out_y = m(x), m(y)
         torch.testing.assert_close(out_x[:, :5], out_y[:, :5])
         self.assertFalse(torch.allclose(out_x[:, 5:], out_y[:, 5:]))
@@ -181,7 +188,9 @@ class TestMultiHeadSelfAttention(NoBuiltinAttention):
         m = MultiHeadSelfAttention(16, 2).eval()
         x = torch.randn(1, 6, 16, requires_grad=True)
         m(x)[0, 2].sum().backward()
-        self.assertTrue(torch.all(x.grad[0, 3:] == 0), "位置 2 的输出不应依赖位置 3 以后的输入")
+        self.assertTrue(
+            torch.all(x.grad[0, 3:] == 0), "output at position 2 must not depend on inputs after it"
+        )
         self.assertTrue(torch.all(x.grad[0, :3].abs().sum(-1) > 0))
 
     def test_samples_in_batch_are_independent(self):
@@ -207,8 +216,10 @@ class TestMultiHeadSelfAttention(NoBuiltinAttention):
 
 
 class TestMatchesPyTorch(unittest.TestCase):
-    """把你的权重拷进 nn.MultiheadAttention，两边输出必须一致。
-    q/k/v 的切法、分头的 view/transpose 有任何一步不对，这里都会失败。"""
+    """Copy our weights into nn.MultiheadAttention and require identical outputs.
+
+    Any mistake in the q/k/v split or the head reshape/transpose fails here.
+    """
 
     def check(self, d_model, n_heads, bias):
         torch.manual_seed(1)
@@ -224,9 +235,10 @@ class TestMatchesPyTorch(unittest.TestCase):
         x = torch.randn(3, 7, d_model)
         with torch.no_grad():
             out, w = ours(x, return_weights=True)
-            # nn.MultiheadAttention 的 bool mask 含义相反：True = 不许看
-            ref_out, ref_w = ref(x, x, x, attn_mask=~causal_mask(7, 7), need_weights=True,
-                                 average_attn_weights=False)
+            # nn.MultiheadAttention uses the opposite convention: True means "masked out".
+            ref_out, ref_w = ref(
+                x, x, x, attn_mask=~causal_mask(7, 7), need_weights=True, average_attn_weights=False
+            )
         torch.testing.assert_close(out, ref_out, atol=1e-5, rtol=1e-4)
         torch.testing.assert_close(w, ref_w, atol=1e-5, rtol=1e-4)
 
@@ -241,7 +253,7 @@ class TestMatchesPyTorch(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 在 GPU 上跑（只有本机有 MPS / CUDA 才会执行，否则显示 skipped）
+# Accelerators (run only where MPS / CUDA is available, otherwise skipped)
 # ---------------------------------------------------------------------------
 class TestAccelerator(unittest.TestCase):
     def run_on(self, device):
@@ -253,11 +265,11 @@ class TestAccelerator(unittest.TestCase):
         self.assertEqual(got.device.type, device)
         torch.testing.assert_close(got.cpu(), expected, atol=1e-4, rtol=1e-4)
 
-    @unittest.skipUnless(torch.backends.mps.is_available(), "这台机器没有 Apple GPU（MPS）")
+    @unittest.skipUnless(torch.backends.mps.is_available(), "no Apple GPU (MPS) on this machine")
     def test_mps(self):
         self.run_on("mps")
 
-    @unittest.skipUnless(torch.cuda.is_available(), "这台机器没有 NVIDIA GPU（CUDA）")
+    @unittest.skipUnless(torch.cuda.is_available(), "no NVIDIA GPU (CUDA) on this machine")
     def test_cuda(self):
         self.run_on("cuda")
 

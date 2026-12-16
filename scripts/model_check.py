@@ -10,6 +10,7 @@ ln(257), then trains on ONE fixed batch for a few dozen steps. The loss should d
 fast (the model memorizes the batch); this proves the forward pass, loss and
 backward pass are wired up, and gives a first throughput number on your device.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -48,7 +49,9 @@ def load_batch(batch_size: int, seq_len: int, seed: int) -> tuple[torch.Tensor, 
     g = torch.Generator().manual_seed(seed)
     path = ROOT / "data" / "val.bin"
     if not path.exists():
-        return torch.randint(0, 256, (batch_size, seq_len + 1), generator=g), "random bytes (data/val.bin not found)"
+        return torch.randint(
+            0, 256, (batch_size, seq_len + 1), generator=g
+        ), "random bytes (data/val.bin not found)"
     arr = array.array("H")
     arr.frombytes(path.read_bytes())
     if sys.byteorder != "little":
@@ -59,7 +62,9 @@ def load_batch(batch_size: int, seq_len: int, seed: int) -> tuple[torch.Tensor, 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--device", default=pick_device())
     p.add_argument("--batch-size", type=int, default=8)
     p.add_argument("--seq-len", type=int, default=128)
@@ -79,10 +84,18 @@ def main() -> None:
     rows = [
         ("tok_emb (shared with lm_head)", model.tok_emb.weight.numel()),
         ("pos_emb", model.pos_emb.weight.numel()),
-        (f"attention  x {config.n_layer} layers", sum(p.numel() for p in block.attn.parameters()) * config.n_layer),
-        (f"MLP        x {config.n_layer} layers", sum(p.numel() for p in block.mlp.parameters()) * config.n_layer),
-        (f"LayerNorms x {config.n_layer} layers + ln_f",
-         (block.ln1.weight.numel() * 2 + block.ln2.weight.numel() * 2) * config.n_layer + 2 * C),
+        (
+            f"attention  x {config.n_layer} layers",
+            sum(p.numel() for p in block.attn.parameters()) * config.n_layer,
+        ),
+        (
+            f"MLP        x {config.n_layer} layers",
+            sum(p.numel() for p in block.mlp.parameters()) * config.n_layer,
+        ),
+        (
+            f"LayerNorms x {config.n_layer} layers + ln_f",
+            (block.ln1.weight.numel() * 2 + block.ln2.weight.numel() * 2) * config.n_layer + 2 * C,
+        ),
     ]
     for name, n in rows:
         print(f"  {name:32s} {n:>10,}")
@@ -102,7 +115,9 @@ def main() -> None:
     meta_path = ROOT / "data" / "meta.json"
     if meta_path.exists():
         base = json.loads(meta_path.read_text())["baselines_val_nats_per_token"]
-        print(f"Val baselines from step 1: unigram {base['unigram']:.4f}, bigram {base['bigram']:.4f}")
+        print(
+            f"Val baselines from step 1: unigram {base['unigram']:.4f}, bigram {base['bigram']:.4f}"
+        )
 
     # ---- overfit this one batch ----------------------------------------------------
     print(f"\nTraining on this single batch for {args.steps} steps (AdamW, lr {args.lr}):")
@@ -120,7 +135,9 @@ def main() -> None:
     sync(args.device)
     elapsed = time.time() - t0
     tokens = args.steps * x.numel()
-    print(f"\n{tokens:,} tokens in {elapsed:.1f}s  ->  {tokens / elapsed:,.0f} tokens/s on {args.device}")
+    print(
+        f"\n{tokens:,} tokens in {elapsed:.1f}s  ->  {tokens / elapsed:,.0f} tokens/s on {args.device}"
+    )
     print("The loss should end far below the bigram baseline: the model is memorizing this batch,")
     print("which only shows the wiring is right. Real learning is measured on val in step 4.")
 

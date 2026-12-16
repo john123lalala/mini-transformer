@@ -8,6 +8,7 @@ Run from the project root after step 2's tests pass:
 It uses a random (untrained) layer on the 5 bytes of "hello", so the attention weights
 are not meaningful yet. The point is the shapes and the causal pattern.
 """
+
 from __future__ import annotations
 
 import sys

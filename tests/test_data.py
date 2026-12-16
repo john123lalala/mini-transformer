@@ -1,7 +1,8 @@
-"""第 1 步的测试。全部通过就算完成。
+"""Tests for the byte tokenizer, document parsing, deduplication, splitting and n-gram baselines.
 
-运行：python3 -m unittest tests.test_data -v
+Run: python3 -m unittest tests.test_data -v
 """
+
 import array
 import json
 import math
@@ -67,7 +68,7 @@ class TestByteTokenizer(unittest.TestCase):
     def test_decode_invalid_utf8_uses_replacement(self):
         self.assertEqual(self.tok.decode([0xFF]), "�")
         self.assertEqual(self.tok.decode([0xE4, 0xBD, 0xA0]), "你")
-        # EOT 两边分别解码，不会把半个汉字拼回去
+        # Bytes on either side of EOT decode separately; a split character is not rejoined.
         self.assertEqual(self.tok.decode([0xE4, 256, 0xBD]), "�" + EOT_TEXT + "�")
 
     def test_decode_rejects_out_of_range(self):
@@ -191,8 +192,9 @@ class TestSplitDocuments(unittest.TestCase):
 
     def test_seed_changes_assignment(self):
         docs = many_docs(1_000)
-        self.assertNotEqual(set(split_documents(docs, seed=1)["val"]),
-                            set(split_documents(docs, seed=2)["val"]))
+        self.assertNotEqual(
+            set(split_documents(docs, seed=1)["val"]), set(split_documents(docs, seed=2)["val"])
+        )
 
     def test_near_duplicates_land_in_same_split(self):
         base = many_docs(300)
@@ -204,7 +206,7 @@ class TestSplitDocuments(unittest.TestCase):
             self.assertEqual(where[d], where[variants[300 + i]])
 
     def test_same_result_in_other_processes(self):
-        # 用内置 hash() 会在这里失败：每个进程的字符串哈希种子不同
+        # The built-in hash() would fail here: string hashing is salted per process.
         docs = many_docs(300)
         expected = split_documents(docs)
         code = (
@@ -216,8 +218,13 @@ class TestSplitDocuments(unittest.TestCase):
         for hash_seed in ("0", "12345"):
             env = dict(os.environ, PYTHONHASHSEED=hash_seed, PYTHONPATH=str(ROOT))
             out = subprocess.run(
-                [sys.executable, "-c", code], input=json.dumps(docs),
-                capture_output=True, text=True, cwd=ROOT, env=env, check=True,
+                [sys.executable, "-c", code],
+                input=json.dumps(docs),
+                capture_output=True,
+                text=True,
+                cwd=ROOT,
+                env=env,
+                check=True,
             )
             self.assertEqual(json.loads(out.stdout), expected, f"PYTHONHASHSEED={hash_seed}")
 
@@ -232,18 +239,17 @@ class TestSplitDocuments(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# n-gram 基线
+# n-gram baselines
 # ---------------------------------------------------------------------------
 class TestUnigram(unittest.TestCase):
     def test_hand_computed(self):
         # train=[0,0,1]，V=2，alpha=1：p(0)=3/5，p(1)=2/5
-        # eval=[0,1]：只给第 2 个 token（1）打分
+        # eval = [0, 1]: only the second token (1) is scored.
         self.assertAlmostEqual(unigram_nll([0, 0, 1], [0, 1], 2), -math.log(0.4))
         self.assertAlmostEqual(unigram_nll([0, 0, 1], [1, 0, 0], 2), -math.log(0.6))
 
     def test_first_eval_token_is_not_scored(self):
-        self.assertAlmostEqual(unigram_nll([0, 0, 1], [1, 0], 2),
-                               unigram_nll([0, 0, 1], [0, 0], 2))
+        self.assertAlmostEqual(unigram_nll([0, 0, 1], [1, 0], 2), unigram_nll([0, 0, 1], [0, 0], 2))
 
     def test_empty_train_is_uniform(self):
         self.assertAlmostEqual(unigram_nll([], [0, 1, 3], 4), math.log(4))
@@ -259,15 +265,15 @@ class TestUnigram(unittest.TestCase):
 
 class TestBigram(unittest.TestCase):
     def test_hand_computed(self):
-        # train=[0,1,0,1,0,0] 的相邻对：(0,1)(1,0)(0,1)(1,0)(0,0)
-        # 以 0 开头的对有 3 个（最后那个 0 后面没东西，不算）：0→1 两次，0→0 一次
-        # 以 1 开头的对有 2 个：1→0 两次
+        # Adjacent pairs in train = [0, 1, 0, 1, 0, 0]: (0,1) (1,0) (0,1) (1,0) (0,0).
+        # Three pairs start with 0 (the final 0 has no successor): 0->1 twice, 0->0 once.
+        # Two pairs start with 1: 1->0 twice.
         # eval=[0,1,1]：p(1|0)=(2+1)/(3+2)=0.6，p(1|1)=(0+1)/(2+2)=0.25
         expected = -(math.log(0.6) + math.log(0.25)) / 2
         self.assertAlmostEqual(bigram_nll([0, 1, 0, 1, 0, 0], [0, 1, 1], 2), expected)
 
     def test_unseen_context_is_uniform(self):
-        # 训练集里没有任何以 2 开头的对 → p(·|2) 是均匀分布
+        # No training pair starts with 2, so p(. | 2) is uniform.
         self.assertAlmostEqual(bigram_nll([0, 1, 0, 1], [2, 0], 3), math.log(3))
 
     def test_beats_unigram_on_structured_text(self):
@@ -279,25 +285,28 @@ class TestBigram(unittest.TestCase):
         self.assertLess(bi, 0.01)
 
     def test_huge_alpha_approaches_uniform(self):
-        self.assertAlmostEqual(bigram_nll([0, 1] * 50, [0, 1, 0], 4, alpha=1e12), math.log(4), places=6)
+        self.assertAlmostEqual(
+            bigram_nll([0, 1] * 50, [0, 1, 0], 4, alpha=1e12), math.log(4), places=6
+        )
 
     def test_accepts_array_and_tuple(self):
         expected = bigram_nll([0, 1, 0, 1, 0, 0], [0, 1, 1], 2)
         self.assertAlmostEqual(
-            bigram_nll(array.array("H", [0, 1, 0, 1, 0, 0]), (0, 1, 1), 2), expected)
+            bigram_nll(array.array("H", [0, 1, 0, 1, 0, 0]), (0, 1, 1), 2), expected
+        )
 
 
 class TestNgramValidation(unittest.TestCase):
     def test_invalid_arguments(self):
         for fn in (unigram_nll, bigram_nll):
             cases = [
-                dict(train_ids=[0, 1], eval_ids=[0], vocab_size=2),          # eval 太短
-                dict(train_ids=[0, 1], eval_ids=[0, 1], vocab_size=0),       # 词表大小非法
+                dict(train_ids=[0, 1], eval_ids=[0], vocab_size=2),  # eval too short
+                dict(train_ids=[0, 1], eval_ids=[0, 1], vocab_size=0),  # invalid vocab size
                 dict(train_ids=[0, 1], eval_ids=[0, 1], vocab_size=2, alpha=0),
                 dict(train_ids=[0, 1], eval_ids=[0, 1], vocab_size=2, alpha=float("inf")),
-                dict(train_ids=[0, 5], eval_ids=[0, 1], vocab_size=2),       # train 里 id 越界
-                dict(train_ids=[0, 1], eval_ids=[0, 2], vocab_size=2),       # eval 里 id 越界
-                dict(train_ids=[0, 1], eval_ids=[-1, 0], vocab_size=2),      # 负数 id
+                dict(train_ids=[0, 5], eval_ids=[0, 1], vocab_size=2),  # out-of-range id in train
+                dict(train_ids=[0, 1], eval_ids=[0, 2], vocab_size=2),  # out-of-range id in eval
+                dict(train_ids=[0, 1], eval_ids=[-1, 0], vocab_size=2),  # negative id
             ]
             for kwargs in cases:
                 with self.subTest(fn=fn.__name__, **{k: str(v) for k, v in kwargs.items()}):
@@ -306,7 +315,7 @@ class TestNgramValidation(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 端到端：scripts/prepare_data.py（不联网，用本地假数据）
+# End to end: scripts/prepare_data.py on local synthetic data (no network)
 # ---------------------------------------------------------------------------
 def fake_tinystories(n=600):
     names = ["Tom", "Lily", "Max", "Sue", "Ben", "Mia"]
@@ -319,7 +328,7 @@ def fake_tinystories(n=600):
             f"{name} had a {thing} with the number {i} on it.\n\n"
             f"{name} was very happy. The end."
         )
-    stories += [stories[0], stories[1].upper()]  # 一个完全重复，一个近重复
+    stories += [stories[0], stories[1].upper()]  # one exact and one near duplicate
     return "\n<|endoftext|>\n".join(stories) + "\n<|endoftext|>\n", stories
 
 
@@ -330,9 +339,17 @@ class TestPrepareScript(unittest.TestCase):
             tmp = Path(tmp)
             (tmp / "raw.txt").write_text(raw, encoding="utf-8")
             out = subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "prepare_data.py"),
-                 "--input", str(tmp / "raw.txt"), "--out", str(tmp / "data")],
-                capture_output=True, text=True, cwd=ROOT,
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "prepare_data.py"),
+                    "--input",
+                    str(tmp / "raw.txt"),
+                    "--out",
+                    str(tmp / "data"),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=ROOT,
             )
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 

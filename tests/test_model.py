@@ -1,7 +1,8 @@
-"""第 3 步的测试。全部通过就算完成。
+"""Tests for the MLP, the pre-LN block and the GPT model.
 
-运行：python3 -m unittest tests.test_model -v
+Run: python3 -m unittest tests.test_model -v
 """
+
 import math
 import unittest
 
@@ -21,7 +22,9 @@ def tiny(**overrides):
 
 def expected_params(c: GPTConfig) -> int:
     C = c.d_model
-    per_block = 12 * C * C + (13 * C if c.bias else 4 * C)  # LayerNorm 的 4C 总是有
+    per_block = 12 * C * C + (
+        13 * C if c.bias else 4 * C
+    )  # the 4C of LayerNorm parameters is always present
     return c.vocab_size * C + c.block_size * C + c.n_layer * per_block + 2 * C
 
 
@@ -87,7 +90,7 @@ class TestMLPAndBlock(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# GPT 结构与初始化
+# GPT structure and initialization
 # ---------------------------------------------------------------------------
 class TestGPTStructure(unittest.TestCase):
     def setUp(self):
@@ -129,8 +132,12 @@ class TestGPTStructure(unittest.TestCase):
             with self.subTest(block=i):
                 self.assertAlmostEqual(b.attn.qkv.weight.std().item(), 0.02, delta=0.002)
                 self.assertAlmostEqual(b.mlp.fc.weight.std().item(), 0.02, delta=0.002)
-                self.assertAlmostEqual(b.attn.proj.weight.std().item(), resid_std, delta=resid_std * 0.1)
-                self.assertAlmostEqual(b.mlp.proj.weight.std().item(), resid_std, delta=resid_std * 0.1)
+                self.assertAlmostEqual(
+                    b.attn.proj.weight.std().item(), resid_std, delta=resid_std * 0.1
+                )
+                self.assertAlmostEqual(
+                    b.mlp.proj.weight.std().item(), resid_std, delta=resid_std * 0.1
+                )
                 self.assertTrue(torch.all(b.attn.qkv.bias == 0))
                 self.assertTrue(torch.all(b.mlp.proj.bias == 0))
                 self.assertTrue(torch.all(b.ln1.weight == 1) and torch.all(b.ln1.bias == 0))
@@ -139,7 +146,7 @@ class TestGPTStructure(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# GPT 前向与 loss
+# GPT forward pass and loss
 # ---------------------------------------------------------------------------
 class TestGPTForward(unittest.TestCase):
     def setUp(self):
@@ -181,7 +188,7 @@ class TestGPTForward(unittest.TestCase):
         idx = torch.randint(0, 257, (2, 8))
         targets = torch.randint(0, 257, (2, 8))
         masked = targets.clone()
-        masked[:, :5] = -100  # 只算最后 3 个位置
+        masked[:, :5] = -100  # only the last 3 positions count
         logits, loss = self.m(idx, masked)
         manual = F.cross_entropy(logits[:, 5:].reshape(-1, 257), targets[:, 5:].reshape(-1))
         torch.testing.assert_close(loss, manual)
@@ -189,14 +196,14 @@ class TestGPTForward(unittest.TestCase):
     def test_shorter_sequences_work(self):
         logits, _ = self.m(torch.randint(0, 257, (2, 1)))
         self.assertEqual(logits.shape, (2, 1, 257))
-        logits, _ = self.m(torch.randint(0, 257, (2, 32)))  # 正好等于 block_size
+        logits, _ = self.m(torch.randint(0, 257, (2, 32)))  # exactly block_size
         self.assertEqual(logits.shape, (2, 32, 257))
 
     def test_invalid_inputs(self):
         with self.assertRaises(ValueError):
-            self.m(torch.randint(0, 257, (2, 33)))  # 超过 block_size
+            self.m(torch.randint(0, 257, (2, 33)))  # longer than block_size
         with self.assertRaises(ValueError):
-            self.m(torch.randint(0, 257, (10,)))    # 不是 2 维
+            self.m(torch.randint(0, 257, (10,)))  # not 2-D
         with self.assertRaises(ValueError):
             self.m(torch.randint(0, 257, (2, 8)), torch.randint(0, 257, (2, 7)))
 
@@ -209,8 +216,8 @@ class TestGPTForward(unittest.TestCase):
         torch.testing.assert_close(a[:, :10], b[:, :10])
 
     def test_position_matters(self):
-        # 同一个 token 出现在不同位置，输出应该不同（说明用上了位置嵌入）
-        # 没有位置嵌入时，两者只差浮点误差（约 1e-7）；有位置嵌入时差 0.1 以上
+        # The same token at different positions must give different outputs (position embeddings in use).
+        # Without them the difference is float noise (~1e-7); with them it exceeds 0.1.
         idx = torch.full((1, 6), 65)
         logits, _ = self.m(idx)
         self.assertGreater((logits[0, 0] - logits[0, 5]).abs().max().item(), 1e-2)
@@ -225,14 +232,16 @@ class TestGPTForward(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 能学会：在一个固定 batch 上过拟合
+# Learning: overfit one fixed batch
 # ---------------------------------------------------------------------------
 class TestCanLearn(unittest.TestCase):
     def test_overfits_one_batch(self):
         torch.manual_seed(0)
         m = GPT(tiny())
-        text = list(b"Once upon a time, there was a little cat named Kit. Kit liked to play with a red ball every day.")
-        seq = torch.tensor([text[i:i + 33] for i in (0, 10, 20, 30)])
+        text = list(
+            b"Once upon a time, there was a little cat named Kit. Kit liked to play with a red ball every day."
+        )
+        seq = torch.tensor([text[i : i + 33] for i in (0, 10, 20, 30)])
         x, y = shift_for_next_token(seq)
         opt = torch.optim.AdamW(m.parameters(), lr=3e-3)
         first = None
@@ -243,7 +252,7 @@ class TestCanLearn(unittest.TestCase):
             loss.backward()
             opt.step()
         self.assertGreater(first, 5.0)
-        self.assertLess(loss.item(), 0.05, "同一个 batch 训练 200 步后应该几乎背下来")
+        self.assertLess(loss.item(), 0.05, "200 steps on one batch should nearly memorize it")
 
     def test_all_parameters_get_gradients(self):
         torch.manual_seed(0)
@@ -258,7 +267,7 @@ class TestCanLearn(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 在 GPU 上跑（只有本机有 MPS / CUDA 才会执行）
+# Accelerators (run only where MPS / CUDA is available)
 # ---------------------------------------------------------------------------
 class TestAccelerator(unittest.TestCase):
     def run_on(self, device):
@@ -273,11 +282,11 @@ class TestAccelerator(unittest.TestCase):
         torch.testing.assert_close(logits.cpu(), expected_logits, atol=1e-4, rtol=1e-4)
         torch.testing.assert_close(loss.cpu(), expected_loss, atol=1e-4, rtol=1e-4)
 
-    @unittest.skipUnless(torch.backends.mps.is_available(), "这台机器没有 Apple GPU（MPS）")
+    @unittest.skipUnless(torch.backends.mps.is_available(), "no Apple GPU (MPS) on this machine")
     def test_mps(self):
         self.run_on("mps")
 
-    @unittest.skipUnless(torch.cuda.is_available(), "这台机器没有 NVIDIA GPU（CUDA）")
+    @unittest.skipUnless(torch.cuda.is_available(), "no NVIDIA GPU (CUDA) on this machine")
     def test_cuda(self):
         self.run_on("cuda")
 

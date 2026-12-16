@@ -82,6 +82,15 @@ python3 scripts/benchmark_generation.py    # TTFT / TPOT / tokens per second, wi
 python3 scripts/evaluate_test.py           # one-time evaluation on the held-out test split
 ```
 
+## Development
+
+Code is formatted and linted with [ruff](https://docs.astral.sh/ruff/) (settings in `pyproject.toml`):
+
+```
+pip3 install ruff
+ruff format . && ruff check .
+```
+
 ## Layout
 
 ```
@@ -92,6 +101,7 @@ minigpt/train.py       batching, LR schedule, optimizer groups, evaluation, chec
 minigpt/generate.py    sampling, generation, KV cache
 scripts/               data prep, training, generation, benchmarking, final test evaluation
 tests/                 one test file per step
+pyproject.toml         project metadata and ruff settings
 ```
 
 ## Data and acknowledgements

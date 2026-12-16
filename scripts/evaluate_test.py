@@ -11,6 +11,7 @@ baselines on test (trained on train), and stores everything under "test" in
 checkpoints/summary.json. Running it again is refused unless you pass --again: every
 extra look at test makes it a little less of an unseen test set.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -30,18 +31,24 @@ from minigpt.train import evaluate, load_tokens, pick_device  # noqa: E402
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--checkpoint", type=Path, default=ROOT / "checkpoints" / "best.pt")
     p.add_argument("--data-dir", type=Path, default=ROOT / "data")
     p.add_argument("--device", default="auto")
-    p.add_argument("--again", action="store_true", help="evaluate even if a test result already exists")
+    p.add_argument(
+        "--again", action="store_true", help="evaluate even if a test result already exists"
+    )
     args = p.parse_args()
 
     summary_path = args.checkpoint.parent / "summary.json"
     summary = json.loads(summary_path.read_text()) if summary_path.exists() else {}
     if "test" in summary and not args.again:
-        raise SystemExit(f"{summary_path} already has a test result: {summary['test']}\n"
-                         "Test is meant to be looked at once. Pass --again if you really need to re-run it.")
+        raise SystemExit(
+            f"{summary_path} already has a test result: {summary['test']}\n"
+            "Test is meant to be looked at once. Pass --again if you really need to re-run it."
+        )
     if not args.checkpoint.exists():
         raise SystemExit(f"{args.checkpoint} not found. Train first: python3 scripts/train.py")
 
@@ -70,7 +77,11 @@ def main() -> None:
     for name, v in rows.items():
         print(f"  {name:15s}  {v:10.4f}  {v / math.log(2):10.4f}  {math.exp(v):10.2f}")
 
-    summary["test"] = {"checkpoint_step": state["step"], "test_tokens": len(test), "nats_per_token": rows}
+    summary["test"] = {
+        "checkpoint_step": state["step"],
+        "test_tokens": len(test),
+        "nats_per_token": rows,
+    }
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")
     print(f"\nSaved to {summary_path}")
 

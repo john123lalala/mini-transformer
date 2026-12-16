@@ -10,6 +10,7 @@ Run from the project root after step 5's tests pass (and after training in step 
 
 Generation stops at the end-of-story token or after --max-new-tokens bytes.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -37,7 +38,9 @@ def load_model(path: Path, device: str) -> GPT:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--checkpoint", type=Path, default=ROOT / "checkpoints" / "best.pt")
     p.add_argument("--prompt", default="Once upon a time")
     p.add_argument("--max-new-tokens", type=int, default=200)
@@ -46,7 +49,9 @@ def main() -> None:
     p.add_argument("--num-samples", type=int, default=1)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="auto")
-    p.add_argument("--no-cache", action="store_true", help="use generate() instead of generate_cached()")
+    p.add_argument(
+        "--no-cache", action="store_true", help="use generate() instead of generate_cached()"
+    )
     args = p.parse_args()
 
     if not args.checkpoint.exists():
@@ -59,20 +64,31 @@ def main() -> None:
     limit = model.config.block_size - idx.size(1) + 1
     n_new = args.max_new_tokens
     if not args.no_cache and n_new > limit:
-        print(f"(KV cache can only go up to block_size; generating {limit} tokens instead of {n_new})")
+        print(
+            f"(KV cache can only go up to block_size; generating {limit} tokens instead of {n_new})"
+        )
         n_new = limit
     fn = generate if args.no_cache else generate_cached
     g = torch.Generator().manual_seed(args.seed)
 
     for i in range(args.num_samples):
         t0 = time.time()
-        out = fn(model, idx, n_new, temperature=args.temperature, top_k=args.top_k,
-                 generator=g, stop_token=tok.eot_id)
+        out = fn(
+            model,
+            idx,
+            n_new,
+            temperature=args.temperature,
+            top_k=args.top_k,
+            generator=g,
+            stop_token=tok.eot_id,
+        )
         elapsed = time.time() - t0
         new = out.size(1) - idx.size(1)
         text = tok.decode(out[0].tolist()).replace("<|endoftext|>", "")
-        print(f"\n--- sample {i + 1} ({new} tokens, {elapsed:.2f}s, {new / elapsed:,.0f} tok/s, "
-              f"{'no cache' if args.no_cache else 'KV cache'}) ---")
+        print(
+            f"\n--- sample {i + 1} ({new} tokens, {elapsed:.2f}s, {new / elapsed:,.0f} tok/s, "
+            f"{'no cache' if args.no_cache else 'KV cache'}) ---"
+        )
         print(text)
 
 

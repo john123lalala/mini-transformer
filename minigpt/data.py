@@ -1,42 +1,55 @@
-"""第 1 步：数据管线。
+"""Data pipeline: byte-level tokenization, document handling and n-gram baselines.
 
-把 TinyStories 原始文本变成模型能吃的 token 序列，并算出两个最简单的基线。
-只用 Python 标准库。写完后在项目根目录运行：
-    python3 -m unittest tests.test_data -v
-
-建议的完成顺序：
-    ByteTokenizer → parse_documents → normalize_for_dedup → deduplicate
-    → split_documents → unigram_nll → bigram_nll
-
-每个函数要做什么都写在 docstring 里。把 `raise NotImplementedError` 换成你的实现。
+Turns raw TinyStories text into token sequences and provides the two simplest
+reference models (unigram and bigram) that the Transformer is compared against.
+Standard library only.
 """
+
 from __future__ import annotations
 
-import hashlib  # split_documents 会用到
-import math     # n-gram 基线会用到
-from typing import Iterable, Sequence
+import hashlib
+import math
+from collections.abc import Iterable, Sequence
 
 EOT_TEXT = "<|endoftext|>"
 
 
 # ---------------------------------------------------------------------------
-# 字节级 tokenizer
+# Byte-level tokenizer
 # ---------------------------------------------------------------------------
 class ByteTokenizer:
+    """One token per UTF-8 byte, plus an end-of-text token.
+
+    The vocabulary has 257 entries: ids 0-255 are byte values and id 256 is EOT.
+    EOT is only ever inserted by ``encode_documents``; the literal string
+    ``"<|endoftext|>"`` inside text encodes as ordinary bytes, so it cannot be
+    used to inject a document boundary.
+    """
+
     vocab_size = 257
     eot_id = 256
 
     def encode(self, text: str) -> list[int]:
+        """Encode a string as its UTF-8 bytes. Never produces ``eot_id``."""
         if not isinstance(text, str):
-            raise TypeError(f"encode 需要 str，收到 {type(text).__name__}")
+            raise TypeError(f"encode expects str, got {type(text).__name__}")
         return list(text.encode("utf-8"))
 
     def decode(self, ids: Iterable[int]) -> str:
+        """Decode token ids back to text.
+
+        Invalid UTF-8 sequences become U+FFFD instead of raising, because generated
+        bytes are not guaranteed to be valid UTF-8. EOT is rendered as
+        ``"<|endoftext|>"``, and the bytes on either side of it are decoded separately.
+
+        Raises:
+            ValueError: if any id is outside ``0 .. vocab_size - 1``.
+        """
         parts: list[str] = []
         buf = bytearray()
         for i in ids:
             if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < self.vocab_size:
-                raise ValueError(f"token id {i!r} 不在 0..{self.vocab_size - 1} 范围内")
+                raise ValueError(f"token id {i!r} is outside 0..{self.vocab_size - 1}")
             if i == self.eot_id:
                 parts.append(buf.decode("utf-8", errors="replace"))
                 parts.append(EOT_TEXT)
@@ -47,6 +60,7 @@ class ByteTokenizer:
         return "".join(parts)
 
     def encode_documents(self, docs: Iterable[str]) -> list[int]:
+        """Concatenate documents into one token stream, each followed by EOT."""
         out: list[int] = []
         for doc in docs:
             out.extend(self.encode(doc))
@@ -55,11 +69,19 @@ class ByteTokenizer:
 
 
 # ---------------------------------------------------------------------------
-# 文档解析与去重
+# Parsing and deduplication
 # ---------------------------------------------------------------------------
 def parse_documents(raw_text: str, separator: str = EOT_TEXT) -> list[str]:
+    """Split a raw file into documents.
+
+    Each document is stripped of surrounding whitespace (inner newlines are kept),
+    and empty pieces are dropped.
+
+    Raises:
+        ValueError: if ``separator`` is empty.
+    """
     if not separator:
-        raise ValueError("separator 不能为空")
+        raise ValueError("separator must not be empty")
     docs = []
     for piece in raw_text.split(separator):
         piece = piece.strip()
@@ -69,11 +91,23 @@ def parse_documents(raw_text: str, separator: str = EOT_TEXT) -> list[str]:
 
 
 def normalize_for_dedup(text: str) -> str:
+    """Normalize text for duplicate detection.
+
+    Lowercases, drops every character that is neither alphanumeric nor whitespace,
+    and collapses whitespace runs into single spaces.
+    """
     kept = "".join(ch for ch in text.lower() if ch.isalnum() or ch.isspace())
     return " ".join(kept.split())
 
 
 def deduplicate(docs: Iterable[str]) -> tuple[list[str], int]:
+    """Remove exact and near duplicates, keeping the first occurrence in order.
+
+    Two documents are duplicates when their ``normalize_for_dedup`` forms match.
+
+    Returns:
+        The kept documents (original text) and the number removed.
+    """
     seen: set[str] = set()
     kept: list[str] = []
     removed = 0
@@ -88,10 +122,11 @@ def deduplicate(docs: Iterable[str]) -> tuple[list[str], int]:
 
 
 # ---------------------------------------------------------------------------
-# 按文档划分 train / val / test
+# Document-level train / val / test split
 # ---------------------------------------------------------------------------
 def _unit_interval(seed: int, key: str) -> float:
-    digest = hashlib.sha256(f"{seed}:{key}".encode("utf-8")).digest()
+    """Map (seed, key) to a stable number in [0, 1) using SHA-256."""
+    digest = hashlib.sha256(f"{seed}:{key}".encode()).digest()
     return int.from_bytes(digest[:8], "big") / 2**64
 
 
@@ -101,11 +136,21 @@ def split_documents(
     test_fraction: float = 0.05,
     seed: int = 1337,
 ) -> dict[str, list[str]]:
+    """Assign whole documents to train, val and test.
+
+    The split of a document depends only on its normalized text and the seed: it is
+    independent of order and of the other documents, stable across processes
+    (unlike the salted built-in ``hash``), and near-duplicates always share a split.
+    Input order is preserved within each split. Small inputs may leave a split empty.
+
+    Raises:
+        ValueError: if a fraction is outside [0, 1) or the two sum to 1 or more.
+    """
     for name, frac in (("val_fraction", val_fraction), ("test_fraction", test_fraction)):
         if not 0 <= frac < 1:
-            raise ValueError(f"{name} 必须在 [0, 1) 之间，收到 {frac}")
+            raise ValueError(f"{name} must be in [0, 1), got {frac}")
     if val_fraction + test_fraction >= 1:
-        raise ValueError("val_fraction + test_fraction 必须小于 1，否则训练集为空")
+        raise ValueError("val_fraction + test_fraction must be below 1, or train would be empty")
 
     splits: dict[str, list[str]] = {"train": [], "val": [], "test": []}
     for doc in docs:
@@ -120,20 +165,25 @@ def split_documents(
 
 
 # ---------------------------------------------------------------------------
-# n-gram 基线
+# n-gram baselines
+#
+# Both functions return the mean negative log-likelihood per token in nats. Only
+# eval_ids[1:] are scored (eval_ids[0] is context only), matching the Transformer's
+# next-token targets so the numbers are directly comparable. Add-alpha smoothing
+# keeps every probability above zero.
 # ---------------------------------------------------------------------------
 def _check_args(vocab_size: int, alpha: float, eval_ids: Sequence[int]) -> None:
     if not isinstance(vocab_size, int) or vocab_size < 1:
-        raise ValueError(f"vocab_size 必须是正整数，收到 {vocab_size!r}")
+        raise ValueError(f"vocab_size must be a positive integer, got {vocab_size!r}")
     if not (alpha > 0 and math.isfinite(alpha)):
-        raise ValueError(f"alpha 必须是有限的正数，收到 {alpha!r}")
+        raise ValueError(f"alpha must be a finite positive number, got {alpha!r}")
     if len(eval_ids) < 2:
-        raise ValueError("eval_ids 至少要有 2 个 token（第 1 个只作为上下文，不打分）")
+        raise ValueError("eval_ids needs at least 2 tokens (the first is context only)")
 
 
 def _check_id(t: int, vocab_size: int) -> None:
     if not 0 <= t < vocab_size:
-        raise ValueError(f"token id {t} 不在 0..{vocab_size - 1} 范围内")
+        raise ValueError(f"token id {t} is outside 0..{vocab_size - 1}")
 
 
 def unigram_nll(
@@ -142,6 +192,7 @@ def unigram_nll(
     vocab_size: int,
     alpha: float = 1.0,
 ) -> float:
+    """Context-free baseline: p(t) = (count(t) + alpha) / (N + alpha * V)."""
     _check_args(vocab_size, alpha, eval_ids)
     counts = [0] * vocab_size
     for t in train_ids:
@@ -163,6 +214,11 @@ def bigram_nll(
     vocab_size: int,
     alpha: float = 1.0,
 ) -> float:
+    """Previous-token baseline: p(b | a) = (count(a, b) + alpha) / (count(a, .) + alpha * V).
+
+    ``count(a, .)`` counts adjacent pairs starting with ``a``, so the final training
+    token, which has no successor, does not contribute.
+    """
     _check_args(vocab_size, alpha, eval_ids)
     counts = [[0] * vocab_size for _ in range(vocab_size)]
     row_totals = [0] * vocab_size

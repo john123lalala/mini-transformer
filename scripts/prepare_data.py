@@ -11,6 +11,7 @@ Outputs (in data/ by default, which is git-ignored):
     train.bin / val.bin / test.bin   uint16 little-endian token ids, EOT (256) after each story
     meta.json                        source, license, counts, split settings, val baselines
 """
+
 from __future__ import annotations
 
 import argparse
@@ -65,7 +66,7 @@ def download(raw_dir: Path) -> tuple[Path, str]:
         try:
             last = [0.0]
 
-            def hook(blocks, block_size, total):
+            def hook(blocks, block_size, total, last=last):
                 now = time.time()
                 if now - last[0] > 1 and total > 0:
                     last[0] = now
@@ -108,10 +109,16 @@ def write_tokens(ids: list[int], path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--input", type=Path, help="local TinyStories .txt file (skip download)")
-    p.add_argument("--out", type=Path, default=ROOT / "data", help="output directory (default: data/)")
-    p.add_argument("--max-docs", type=int, default=0, help="keep only the first N parsed documents (0 = all)")
+    p.add_argument(
+        "--out", type=Path, default=ROOT / "data", help="output directory (default: data/)"
+    )
+    p.add_argument(
+        "--max-docs", type=int, default=0, help="keep only the first N parsed documents (0 = all)"
+    )
     p.add_argument("--val-fraction", type=float, default=0.05)
     p.add_argument("--test-fraction", type=float, default=0.05)
     p.add_argument("--seed", type=int, default=1337)
@@ -130,8 +137,10 @@ def main(argv: list[str] | None = None) -> None:
     parsed = len(docs)
     if args.max_docs:
         docs = docs[: args.max_docs]
-    log(f"Parsed {parsed:,} documents from {raw_path.name} ({len(raw) / 1e6:.1f} M characters)"
-        + (f"; keeping the first {len(docs):,}" if args.max_docs else ""))
+    log(
+        f"Parsed {parsed:,} documents from {raw_path.name} ({len(raw) / 1e6:.1f} M characters)"
+        + (f"; keeping the first {len(docs):,}" if args.max_docs else "")
+    )
 
     kept, removed = deduplicate(docs)
     log(f"Removed {removed:,} duplicate / near-duplicate documents; {len(kept):,} remain")
@@ -149,7 +158,9 @@ def main(argv: list[str] | None = None) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     for name, seq in ids.items():
         write_tokens(seq, args.out / f"{name}.bin")
-        log(f"  {name:5s}: {len(splits[name]):7,} docs  {len(seq):12,} tokens  -> {args.out / (name + '.bin')}")
+        log(
+            f"  {name:5s}: {len(splits[name]):7,} docs  {len(seq):12,} tokens  -> {args.out / (name + '.bin')}"
+        )
 
     log("Computing baselines on val (test is held out until the final evaluation) ...")
     t1 = time.time()
@@ -184,7 +195,9 @@ def main(argv: list[str] | None = None) -> None:
         "baselines_val_nats_per_token": baselines,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    (args.out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (args.out / "meta.json").write_text(
+        json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
 
     sample = splits["val"][0]
     log("\nFirst val story (first 200 characters):")
